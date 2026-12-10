@@ -128,7 +128,7 @@ cassandra-stream/
 ├── README.md
 ├── docker/
 │   └── docker-compose.yml
-├── go/
+├── rust/
 │   ├── cmd/
 │   │   ├── coordinator/
 │   │   └── cassandra-stream/
