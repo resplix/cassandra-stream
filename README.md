@@ -149,7 +149,7 @@ cassandra-stream/
 
 ### Prerequisites
 
-- Go 1.21+
+- Latest version of Rust Stable
 - Docker and Docker Compose
 - `cqlsh`
 
