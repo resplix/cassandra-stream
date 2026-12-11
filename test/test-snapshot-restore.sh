@@ -12,13 +12,15 @@ cleanup() {
 trap cleanup EXIT
 
 start() {
-  docker run -d --network none -e CASSANDRA_LISTEN_ADDRESS=127.0.0.1 \
-    -e MAX_HEAP_SIZE=1G -e HEAP_NEWSIZE=256M "$image"
+  docker run -d --network none --hostname stream-fixture \
+    --add-host stream-fixture:127.0.0.1 -e CASSANDRA_LISTEN_ADDRESS=127.0.0.1 \
+    -e CASSANDRA_RPC_ADDRESS=127.0.0.1 -e MAX_HEAP_SIZE=1G "$image"
 }
 cql() { docker exec "$1" cqlsh 127.0.0.1 --no-color -e "$2"; }
 ready() {
   for _ in {1..90}; do
     if cql "$1" 'SELECT release_version FROM system.local;' >/dev/null 2>&1; then return; fi
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$1")" != true ]]; then break; fi
     sleep 2
   done
   docker logs --tail 80 "$1"
