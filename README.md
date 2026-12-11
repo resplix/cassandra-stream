@@ -2,9 +2,14 @@
 
 **Verifiable Change Data Capture for Apache Cassandra — token-range partitioning, SSTable-aware extraction, CommitLog CDC tracking, crash-resumable checkpoints, and Merkle integrity verification.**
 
-## Cassandra 5.0 snapshot transfer
+## Rust API and backup CLI
 
-The first implemented path transfers an immutable tar archive of one table's SSTable snapshot. The Rust library exposes `fingerprint_snapshot`, `transfer_snapshot`, and `verify_snapshot`. The CLI uses the same APIs. The shared backup relay bounds its two WAL spools, checkpoints durable output, and verifies the finished archive by length and BLAKE3.
+The Rust library exposes two independent building blocks for an external orchestrator:
+
+- `partition::plan_token_ranges` accepts vnode ownership from a complete Murmur3 ring inventory. It returns Cassandra `(start, end]` intervals with their vnode owner. Use `TokenRange::split_evenly` to subdivide a large interval by token width. The caller supplies current topology, chooses replicas for its keyspace, and schedules workers.
+- `snapshot::take_snapshot`, `discover_snapshot`, and `archive_snapshot` capture and archive one table on one node. An application can take the snapshot through its own Cassandra administration interface and call discovery and archival directly. Retain the same tag across jobs you coordinate, and keep the node snapshots until all artifacts are verified.
+
+A node-local SSTable snapshot contains the node's physical table files, including replica data. Token ranges are logical work assignments. A multi-node backup needs a separately coordinated consistency boundary.
 
 ```sh
 cargo build --locked
@@ -12,27 +17,31 @@ make test
 make e2e
 ```
 
-`make e2e` requires Linux, Docker, and Python 3. It takes a real Cassandra 5.0 snapshot, terminates the CLI while it is writing, resumes the transfer, imports the recovered SSTables into a separate instance, and verifies the restored rows.
+On the Cassandra 5.0 node, use a fresh snapshot tag and supply every configured data directory:
 
-1. Take a table snapshot with `nodetool snapshot -t "$TAG" -cf "$TABLE" "$KEYSPACE"`. Archive the immutable snapshot directory including every SSTable component. Keep the source archive unchanged throughout the transfer.
-2. Transfer the archive. Place the two dedicated state directories and the private output file on filesystems with appropriate capacity.
+```sh
+cassandra-stream backup --keyspace "$KEYSPACE" --table "$TABLE" --tag "$TAG" \
+  --data-dir /var/lib/cassandra/data --output ./snapshot.tar
+```
 
-   ```sh
-   cassandra-stream verify-snapshot --source snapshot.tar
+The CLI runs the installed `nodetool` and reads the node's snapshot files. Pass `--nodetool` to choose its executable path. If the node snapshot already exists, pass `--existing-snapshot` to use that tag. If packaging is interrupted, keep the tagged snapshot and rerun with that option. The CLI publishes the archive only after writing and syncing it. Existing output is preserved.
 
-   cassandra-stream snapshot-transfer --source snapshot.tar \
-     --output restore.tar --state-dir ./relay-state \
-     --destination-state-dir ./restore-state
+The archive contains `snapshot.json` and a `volumes/INDEX/KEYSPACE/TABLE` subtree for each data directory containing the tagged snapshot. It preserves the Cassandra schema, manifest, and SSTable components for each volume. The final archive can be verified or sent through the bounded, WAL-backed transfer:
 
-   cassandra-stream verify-snapshot --source restore.tar \
-     --bytes "$SOURCE_BYTES" --blake3 "$SOURCE_BLAKE3"
-   ```
+```sh
+cassandra-stream verify-snapshot --source snapshot.tar
+cassandra-stream snapshot-transfer --source snapshot.tar \
+  --output restore.tar --state-dir ./relay-state \
+  --destination-state-dir ./restore-state
+cassandra-stream verify-snapshot --source restore.tar \
+  --bytes "$SOURCE_BYTES" --blake3 "$SOURCE_BLAKE3"
+```
 
-   Use the identity printed for the source archive. If interrupted, rerun the transfer with the same source, paths, and chunk size. Import only after verification succeeds. Tune spool capacity with `--relay-max-bytes` and `--destination-max-bytes`.
+Use the length and digest printed for the source archive. To resume a transfer, keep the source archive and rerun with the same paths and chunk size. Tune the two spool limits with `--relay-max-bytes` and `--destination-max-bytes`.
 
-3. Precreate a matching table on a compatible Cassandra 5.0 instance. Stage the verified SSTable components under `$STAGING_ROOT/$KEYSPACE/$TABLE` with permissions for the Cassandra process to read and move the files. On the destination, run `nodetool import "$KEYSPACE" "$TABLE" "$STAGING_ROOT/$KEYSPACE/$TABLE"`. Independently verify the restored rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
+Precreate a matching table on a compatible Cassandra 5.0 target. Extract the verified archive and give the Cassandra process permission to read and move the files in the volume subtrees. Run `nodetool import "$KEYSPACE" "$TABLE" "$ABSOLUTE_VOLUME_TABLE_DIR"` for each subtree containing SSTables, then verify the recovered rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
 
-The recovery boundary is the archive transfer. Snapshot coordination across a cluster, token-range extraction, and commit-log CDC are planned.
+`make e2e` requires Linux, Docker, and Python 3. It invokes the backup CLI against Cassandra 5.0, terminates and resumes the artifact transfer, imports the recovered SSTables on a separate instance, and compares every restored row.
 
 ## Overview
 
@@ -165,7 +174,7 @@ SHA-256 is the proposed initial hashing algorithm.
 
 ## Project Status
 
-Experimental Cassandra 5.0 snapshot transfer. The design above describes future token-aware extraction, distributed checkpointing, CDC recovery, and dataset verification.
+Experimental Murmur3 planning and Cassandra 5.0 node-local backup. The design above describes future topology discovery, token-range extraction, distributed checkpointing, CDC recovery, and dataset verification.
 
 ## License
 
