@@ -2,6 +2,38 @@
 
 **Verifiable Change Data Capture for Apache Cassandra — token-range partitioning, SSTable-aware extraction, CommitLog CDC tracking, crash-resumable checkpoints, and Merkle integrity verification.**
 
+## Cassandra 5.0 snapshot transfer
+
+The first implemented path transfers an immutable tar archive of one table's SSTable snapshot. The Rust library exposes `fingerprint_snapshot`, `transfer_snapshot`, and `verify_snapshot`. The CLI uses the same APIs. The shared backup relay bounds its two WAL spools, checkpoints durable output, and verifies the finished archive by length and BLAKE3.
+
+```sh
+cargo build --locked
+make test
+make e2e
+```
+
+`make e2e` requires Linux, Docker, and Python 3. It takes a real Cassandra 5.0 snapshot, terminates the CLI while it is writing, resumes the transfer, imports the recovered SSTables into a separate instance, and verifies the restored rows.
+
+1. Take a table snapshot with `nodetool snapshot -t "$TAG" -cf "$TABLE" "$KEYSPACE"`. Archive the immutable snapshot directory including every SSTable component. Keep the source archive unchanged throughout the transfer.
+2. Transfer the archive. Place the two dedicated state directories and the private output file on filesystems with appropriate capacity.
+
+   ```sh
+   cassandra-stream verify-snapshot --source snapshot.tar
+
+   cassandra-stream snapshot-transfer --source snapshot.tar \
+     --output restore.tar --state-dir ./relay-state \
+     --destination-state-dir ./restore-state
+
+   cassandra-stream verify-snapshot --source restore.tar \
+     --bytes "$SOURCE_BYTES" --blake3 "$SOURCE_BLAKE3"
+   ```
+
+   Use the identity printed for the source archive. If interrupted, rerun the transfer with the same source, paths, and chunk size. Import only after verification succeeds. Tune spool capacity with `--relay-max-bytes` and `--destination-max-bytes`.
+
+3. Precreate a matching table on a compatible Cassandra 5.0 instance. Unpack the verified archive into a staging directory readable by Cassandra, then run `nodetool import "$KEYSPACE" "$TABLE" "$STAGING_DIRECTORY"` on the destination. Independently verify the restored rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
+
+The recovery boundary is the archive transfer. Snapshot coordination across a cluster, token-range extraction, and commit-log CDC are planned.
+
 ## Overview
 
 `cassandra-stream` is an experimental data movement and change data capture engine built around Apache Cassandra's distributed storage and replication architecture.
@@ -121,62 +153,6 @@ This allows independent verification of transferred data without requiring a com
 
 SHA-256 is the proposed initial hashing algorithm.
 
-## Repository Structure
-
-```text
-cassandra-stream/
-├── README.md
-├── docker/
-│   └── docker-compose.yml
-├── rust/
-│   ├── cmd/
-│   │   ├── coordinator/
-│   │   └── cassandra-stream/
-│   └── internal/
-│       ├── token/
-│       ├── topology/
-│       ├── shard/
-│       ├── snapshot/
-│       ├── migrate/
-│       ├── cdc/
-│       └── checkpoint/
-├── test/
-│   └── test-migration.sh
-└── Makefile
-```
-
-## Quickstart
-
-### Prerequisites
-
-- Latest version of Rust Stable
-- Docker and Docker Compose
-- `cqlsh`
-
-### Start the cluster
-
-```bash
-make db-start
-make dataset
-```
-
-### Run the end-to-end pipeline
-
-```bash
-make e2e
-```
-
-### Individual operations
-
-```bash
-make migrate
-make verify
-make cdc-stream
-make db-reset
-```
-
-The commands above describe the intended development interface and depend on their corresponding implementations being available.
-
 ## Research Questions
 
 1. How should token ranges be subdivided to maximize throughput without degrading cluster tail latency?
@@ -189,7 +165,7 @@ The commands above describe the intended development interface and depend on the
 
 ## Project Status
 
-Experimental engineering project. The repository investigates token-aware extraction, distributed checkpointing, CDC recovery, and verifiable data movement.
+Experimental Cassandra 5.0 snapshot transfer. The design above describes future token-aware extraction, distributed checkpointing, CDC recovery, and dataset verification.
 
 ## License
 
