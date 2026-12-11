@@ -1,4 +1,7 @@
-//! Crash-resumable transfer and verification of immutable Cassandra snapshot archives.
+//! Cassandra Murmur3 token planning, node-local snapshots, and resumable backup transfer.
+
+pub mod partition;
+pub mod snapshot;
 
 use std::{fs::File, io, path::Path};
 
