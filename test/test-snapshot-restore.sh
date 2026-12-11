@@ -29,6 +29,8 @@ ready() {
 
 source="$(start)"
 containers+=("$source")
+target="$(start)"
+containers+=("$target")
 ready "$source"
 schema="CREATE KEYSPACE stream_fixture WITH replication = {'class':'SimpleStrategy','replication_factor':1};
 CREATE TABLE stream_fixture.items (id int PRIMARY KEY, payload text) WITH compression = {'enabled':'false'};"
@@ -69,18 +71,30 @@ test -s "$work/destination/RESTORE"
 "$bin" "${transfer[@]}"
 "$bin" verify-snapshot --source "$work/restored.tar" --bytes "$size" --blake3 "$digest"
 
-target="$(start)"
-containers+=("$target")
 ready "$target"
 cql "$target" "$schema"
-docker exec "$target" mkdir -p /tmp/stream-restore
-docker cp - "$target:/tmp/stream-restore" < "$work/restored.tar"
-docker exec -u root "$target" chown -R cassandra:cassandra /tmp/stream-restore
-docker exec "$target" nodetool import stream_fixture items /tmp/stream-restore
-cql "$target" 'SELECT id,payload FROM stream_fixture.items;' |
-  awk -F '|' '$1 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/ {
-    gsub(/[[:space:]]/, "", $2)
-    printf "%d\t%s\n", $1, $2
-  }' | sort -n > "$work/actual.tsv"
-cmp "$work/expected.tsv" "$work/actual.tsv"
+unpacked=/tmp/stream-restore/unpacked
+import_dir=/tmp/stream-restore/stream_fixture/items
+docker exec "$target" mkdir -p "$unpacked" "$import_dir"
+docker cp - "$target:$unpacked" < "$work/restored.tar"
+sstables="$(docker exec "$target" find "$unpacked" -name '*-Data.db' -type f -printf '%h\n' | sort -u)"
+if [[ -z "$sstables" || "$sstables" == *$'\n'* ]]; then
+  docker exec "$target" find "$unpacked" -type f
+  echo "expected one SSTable directory in the staged snapshot" >&2
+  exit 1
+fi
+# Cassandra 5.0 reads the keyspace and table from the component path.
+docker exec "$target" cp -a "$sstables/." "$import_dir/"
+docker exec -u root "$target" chown -R cassandra:cassandra "$import_dir"
+docker exec "$target" nodetool import stream_fixture items "$import_dir"
+cql "$target" 'PAGING OFF; SELECT id,payload FROM stream_fixture.items;' > "$work/selected.txt"
+awk -F '|' '$1 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/ {
+  gsub(/[[:space:]]/, "", $2)
+  printf "%d\t%s\n", $1, $2
+}' "$work/selected.txt" | sort -n > "$work/actual.tsv"
+if ! cmp "$work/expected.tsv" "$work/actual.tsv"; then
+  sed -n '1,8p' "$work/selected.txt"
+  docker logs --tail 10 "$target"
+  exit 1
+fi
 echo 'Verified Cassandra 5.0 snapshot recovery after process termination and restored 256 rows.'

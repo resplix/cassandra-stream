@@ -30,7 +30,7 @@ make e2e
 
    Use the identity printed for the source archive. If interrupted, rerun the transfer with the same source, paths, and chunk size. Import only after verification succeeds. Tune spool capacity with `--relay-max-bytes` and `--destination-max-bytes`.
 
-3. Precreate a matching table on a compatible Cassandra 5.0 instance. Unpack the verified archive into a staging directory readable by Cassandra, then run `nodetool import "$KEYSPACE" "$TABLE" "$STAGING_DIRECTORY"` on the destination. Independently verify the restored rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
+3. Precreate a matching table on a compatible Cassandra 5.0 instance. Stage the verified SSTable components under `$STAGING_ROOT/$KEYSPACE/$TABLE` with permissions for the Cassandra process to read and move the files. On the destination, run `nodetool import "$KEYSPACE" "$TABLE" "$STAGING_ROOT/$KEYSPACE/$TABLE"`. Independently verify the restored rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
 
 The recovery boundary is the archive transfer. Snapshot coordination across a cluster, token-range extraction, and commit-log CDC are planned.
 
