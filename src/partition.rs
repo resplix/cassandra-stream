@@ -38,8 +38,15 @@ impl TokenRange {
         let position = |token: i64| (i128::from(token) - i128::from(i64::MIN)) as u128;
         let start = position(self.start_exclusive);
         let end = position(self.end_inclusive);
-        let width = if start < end { end - start } else { ring + end - start };
-        ensure!(parts <= width, "range has fewer tokens than requested parts");
+        let width = if start < end {
+            end - start
+        } else {
+            ring + end - start
+        };
+        ensure!(
+            parts <= width,
+            "range has fewer tokens than requested parts"
+        );
         let boundary = |index| {
             let position = (start + width * index / parts) % ring;
             (position as i128 + i128::from(i64::MIN)) as i64
@@ -66,8 +73,15 @@ pub fn plan_token_ranges(nodes: &[RingNode]) -> Result<Vec<OwnedRange>> {
     let mut owners = BTreeMap::new();
     let mut ids = std::collections::BTreeSet::new();
     for node in nodes {
-        ensure!(!node.id.is_empty() && ids.insert(&node.id), "empty or duplicate ring node ID");
-        ensure!(!node.tokens.is_empty(), "ring node {} has no tokens", node.id);
+        ensure!(
+            !node.id.is_empty() && ids.insert(&node.id),
+            "empty or duplicate ring node ID"
+        );
+        ensure!(
+            !node.tokens.is_empty(),
+            "ring node {} has no tokens",
+            node.id
+        );
         for &token in &node.tokens {
             ensure!(
                 owners.insert(token, &node.id).is_none(),
@@ -75,12 +89,24 @@ pub fn plan_token_ranges(nodes: &[RingNode]) -> Result<Vec<OwnedRange>> {
             );
         }
     }
-    let mut previous = *owners.last_key_value().ok_or_else(|| anyhow::anyhow!("empty ring"))?.0;
-    Ok(owners.into_iter().map(|(token, owner)| {
-        let range = TokenRange { start_exclusive: previous, end_inclusive: token };
-        previous = token;
-        OwnedRange { range, owner: owner.clone() }
-    }).collect())
+    let mut previous = *owners
+        .last_key_value()
+        .ok_or_else(|| anyhow::anyhow!("empty ring"))?
+        .0;
+    Ok(owners
+        .into_iter()
+        .map(|(token, owner)| {
+            let range = TokenRange {
+                start_exclusive: previous,
+                end_inclusive: token,
+            };
+            previous = token;
+            OwnedRange {
+                range,
+                owner: owner.clone(),
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -90,20 +116,43 @@ mod tests {
     #[test]
     fn wraps_once_and_preserves_single_node_ownership() -> Result<()> {
         let plan = plan_token_ranges(&[
-            RingNode { id: "later".into(), tokens: vec![7] },
-            RingNode { id: "earlier".into(), tokens: vec![-10, 5] },
+            RingNode {
+                id: "later".into(),
+                tokens: vec![7],
+            },
+            RingNode {
+                id: "earlier".into(),
+                tokens: vec![-10, 5],
+            },
         ])?;
         assert_eq!(plan[0].owner, "earlier");
         for token in [i64::MIN, -10, -9, 5, 6, 7, 8, i64::MAX] {
-            assert_eq!(plan.iter().filter(|range| range.range.contains(token)).count(), 1);
+            assert_eq!(
+                plan.iter()
+                    .filter(|range| range.range.contains(token))
+                    .count(),
+                1
+            );
         }
-        let single = plan_token_ranges(&[RingNode { id: "only".into(), tokens: vec![0] }])?;
+        let single = plan_token_ranges(&[RingNode {
+            id: "only".into(),
+            tokens: vec![0],
+        }])?;
         let parts = single[0].range.split_evenly(NonZeroU16::new(3).unwrap())?;
         assert_eq!(parts.last().unwrap().end_inclusive, 0);
         for token in [i64::MIN, -1, 0, 1, i64::MAX] {
-            assert_eq!(parts.iter().filter(|range| range.contains(token)).count(), 1);
+            assert_eq!(
+                parts.iter().filter(|range| range.contains(token)).count(),
+                1
+            );
         }
-        assert!(plan_token_ranges(&[RingNode { id: "duplicate".into(), tokens: vec![1, 1] }]).is_err());
+        assert!(
+            plan_token_ranges(&[RingNode {
+                id: "duplicate".into(),
+                tokens: vec![1, 1]
+            }])
+            .is_err()
+        );
         Ok(())
     }
 }

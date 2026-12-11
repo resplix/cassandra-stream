@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use cassandra_stream::{
-    BackupIdentity, RelayConfig, fingerprint_snapshot, transfer_snapshot, verify_snapshot,
+    BackupIdentity, RelayConfig, fingerprint_snapshot,
+    snapshot::{SnapshotSpec, archive_snapshot, discover_snapshot, take_snapshot},
+    transfer_snapshot, verify_snapshot,
 };
 use clap::{Parser, Subcommand};
 
@@ -15,6 +17,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Take a node-local table snapshot and publish it as a TAR archive.
+    Backup {
+        #[arg(long)]
+        keyspace: String,
+        #[arg(long)]
+        table: String,
+        #[arg(long)]
+        tag: String,
+        /// Repeat for every Cassandra data directory on this node.
+        #[arg(long = "data-dir", required = true)]
+        data_dirs: Vec<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "nodetool")]
+        nodetool: PathBuf,
+        /// Archive a retained snapshot with this tag.
+        #[arg(long)]
+        existing_snapshot: bool,
+    },
     /// Transfer an immutable snapshot archive into a verified restore file.
     SnapshotTransfer {
         #[arg(long)]
@@ -45,6 +66,22 @@ enum Command {
 
 fn main() -> Result<()> {
     let identity = match Cli::parse().command {
+        Command::Backup {
+            keyspace,
+            table,
+            tag,
+            data_dirs,
+            output,
+            nodetool,
+            existing_snapshot,
+        } => {
+            let spec = SnapshotSpec::new(keyspace, table, tag)?;
+            if !existing_snapshot {
+                take_snapshot(&nodetool, &spec)?;
+            }
+            let snapshot = discover_snapshot(&spec, &data_dirs)?;
+            archive_snapshot(&snapshot, &output)?
+        }
         Command::SnapshotTransfer {
             source,
             output,
