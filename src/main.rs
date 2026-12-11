@@ -3,16 +3,22 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use cassandra_stream::{
     BackupIdentity, RelayConfig, fingerprint_snapshot,
-    snapshot::{SnapshotSpec, archive_snapshot, discover_snapshot, take_snapshot},
+    snapshot::{SnapshotSpec, archive_snapshot, discover_snapshot, relay_snapshot, take_snapshot},
     transfer_snapshot, verify_snapshot,
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BackupMode {
+    Archive,
+    Relay,
 }
 
 #[derive(Subcommand)]
@@ -32,6 +38,22 @@ enum Command {
         output: PathBuf,
         #[arg(long, default_value = "nodetool")]
         nodetool: PathBuf,
+        #[arg(long, value_enum, default_value = "archive")]
+        mode: BackupMode,
+        #[arg(
+            long,
+            required_if_eq("mode", "relay"),
+            requires = "destination_state_dir"
+        )]
+        state_dir: Option<PathBuf>,
+        #[arg(long, required_if_eq("mode", "relay"), requires = "state_dir")]
+        destination_state_dir: Option<PathBuf>,
+        #[arg(long)]
+        chunk_bytes: Option<u32>,
+        #[arg(long)]
+        relay_max_bytes: Option<u64>,
+        #[arg(long)]
+        destination_max_bytes: Option<u64>,
         /// Archive a retained snapshot with this tag.
         #[arg(long)]
         existing_snapshot: bool,
@@ -73,6 +95,12 @@ fn main() -> Result<()> {
             data_dirs,
             output,
             nodetool,
+            mode,
+            state_dir,
+            destination_state_dir,
+            chunk_bytes,
+            relay_max_bytes,
+            destination_max_bytes,
             existing_snapshot,
         } => {
             let spec = SnapshotSpec::new(keyspace, table, tag)?;
@@ -80,7 +108,16 @@ fn main() -> Result<()> {
                 take_snapshot(&nodetool, &spec)?;
             }
             let snapshot = discover_snapshot(&spec, &data_dirs)?;
-            archive_snapshot(&snapshot, &output)?
+            match mode {
+                BackupMode::Archive => archive_snapshot(&snapshot, &output)?,
+                BackupMode::Relay => relay_snapshot(
+                    &snapshot,
+                    &output,
+                    &state_dir.context("relay needs --state-dir")?,
+                    &destination_state_dir.context("relay needs --destination-state-dir")?,
+                    relay_config(chunk_bytes, relay_max_bytes, destination_max_bytes),
+                )?,
+            }
         }
         Command::SnapshotTransfer {
             source,
@@ -90,16 +127,13 @@ fn main() -> Result<()> {
             chunk_bytes,
             relay_max_bytes,
             destination_max_bytes,
-        } => {
-            let defaults = RelayConfig::default();
-            let config = RelayConfig {
-                chunk_bytes: chunk_bytes.unwrap_or(defaults.chunk_bytes),
-                relay_bytes: relay_max_bytes.unwrap_or(defaults.relay_bytes),
-                destination_bytes: destination_max_bytes.unwrap_or(defaults.destination_bytes),
-                ..defaults
-            };
-            transfer_snapshot(&source, &output, &state_dir, &destination_state_dir, config)?
-        }
+        } => transfer_snapshot(
+            &source,
+            &output,
+            &state_dir,
+            &destination_state_dir,
+            relay_config(chunk_bytes, relay_max_bytes, destination_max_bytes),
+        )?,
         Command::VerifySnapshot {
             source,
             bytes,
@@ -125,4 +159,18 @@ fn main() -> Result<()> {
         serde_json::json!({"bytes": identity.bytes, "blake3": hex::encode(identity.blake3)})
     );
     Ok(())
+}
+
+fn relay_config(
+    chunk_bytes: Option<u32>,
+    relay_max_bytes: Option<u64>,
+    destination_max_bytes: Option<u64>,
+) -> RelayConfig {
+    let defaults = RelayConfig::default();
+    RelayConfig {
+        chunk_bytes: chunk_bytes.unwrap_or(defaults.chunk_bytes),
+        relay_bytes: relay_max_bytes.unwrap_or(defaults.relay_bytes),
+        destination_bytes: destination_max_bytes.unwrap_or(defaults.destination_bytes),
+        ..defaults
+    }
 }

@@ -72,18 +72,20 @@ cql "$source" "UPDATE stream_fixture.items SET payload='post-snapshot' WHERE id=
 identity="$("$bin" verify-snapshot --source "$work/snapshot.tar")"
 read -r size digest < <(python3 -c 'import json,sys; d=json.load(sys.stdin);print(d["bytes"],d["blake3"])' <<< "$identity")
 test "$size" -gt 65536
-transfer=(snapshot-transfer --source "$work/snapshot.tar" --output "$work/restored.tar"
+transfer=("${backup[@]}" --existing-snapshot --mode relay --output "$work/restored.tar"
   --state-dir "$work/relay" --destination-state-dir "$work/destination"
   --chunk-bytes 4096 --relay-max-bytes 16384 --destination-max-bytes 16384)
 
-# Let the kernel terminate the writer after a partial restore, leaving its WAL on disk.
+# The target file remains private while the kernel terminates the writer.
 status=0
 (ulimit -c 0; ulimit -f 64; exec "$bin" "${transfer[@]}") || status=$?
 test "$status" -eq "$((128 + $(kill -l XFSZ)))"
-test -s "$work/restored.tar"
-test "$(wc -c < "$work/restored.tar")" -lt "$size"
+test ! -e "$work/restored.tar"
+test -s "$work/restored.tar.cassandra-stream.partial"
+test "$(wc -c < "$work/restored.tar.cassandra-stream.partial")" -lt "$size"
 test -s "$work/destination/RESTORE"
 "$bin" "${transfer[@]}"
+cmp "$work/snapshot.tar" "$work/restored.tar"
 "$bin" verify-snapshot --source "$work/restored.tar" --bytes "$size" --blake3 "$digest"
 
 ready "$target"

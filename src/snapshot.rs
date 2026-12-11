@@ -14,6 +14,9 @@ use tempfile::NamedTempFile;
 
 use crate::{BackupIdentity, fingerprint_snapshot};
 
+mod relay;
+pub use relay::{SnapshotArchive, relay_snapshot};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SnapshotSpec {
     keyspace: String,
@@ -313,6 +316,22 @@ pub fn archive_snapshot(snapshot: &LocalSnapshot, output: &Path) -> Result<Backu
         "archive output must be outside the Cassandra snapshot directories"
     );
     let mut temporary = NamedTempFile::new_in(&parent)?;
+    write_archive(snapshot, inventory, temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    let identity = fingerprint_snapshot(temporary.path())?;
+    temporary
+        .persist_noclobber(output)
+        .context("publish snapshot archive")?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(identity)
+}
+
+fn write_archive(
+    snapshot: &LocalSnapshot,
+    inventory: Vec<Vec<PathBuf>>,
+    output: impl io::Write,
+) -> Result<()> {
     let volumes: Vec<_> = (0..snapshot.directories.len())
         .map(|index| {
             format!(
@@ -322,38 +341,29 @@ pub fn archive_snapshot(snapshot: &LocalSnapshot, output: &Path) -> Result<Backu
             )
         })
         .collect();
-    {
-        let mut archive = tar::Builder::new(temporary.as_file_mut());
-        let manifest = serde_json::to_vec_pretty(&ArchiveManifest {
-            format_version: 1,
-            spec: snapshot.spec(),
-            table_id: snapshot.table_id(),
-            volumes: volumes.clone(),
-        })?;
-        let mut header = tar::Header::new_ustar();
-        header.set_mode(0o644);
-        header.set_size(manifest.len() as u64);
-        header.set_cksum();
-        archive.append_data(&mut header, "snapshot.json", manifest.as_slice())?;
-        for ((directory, files), volume) in snapshot.directories.iter().zip(inventory).zip(volumes)
-        {
-            for file in files {
-                let path = directory.join(&file);
-                let mut input = File::open(&path)
-                    .with_context(|| format!("open snapshot component {}", path.display()))?;
-                archive.append_file(Path::new(&volume).join(file), &mut input)?;
-            }
+    let mut archive = tar::Builder::new(output);
+    archive.mode(tar::HeaderMode::Deterministic);
+    let manifest = serde_json::to_vec_pretty(&ArchiveManifest {
+        format_version: 1,
+        spec: snapshot.spec(),
+        table_id: snapshot.table_id(),
+        volumes: volumes.clone(),
+    })?;
+    let mut header = tar::Header::new_ustar();
+    header.set_mode(0o644);
+    header.set_size(manifest.len() as u64);
+    header.set_cksum();
+    archive.append_data(&mut header, "snapshot.json", manifest.as_slice())?;
+    for ((directory, files), volume) in snapshot.directories.iter().zip(inventory).zip(volumes) {
+        for file in files {
+            let path = directory.join(&file);
+            let mut input = File::open(&path)
+                .with_context(|| format!("open snapshot component {}", path.display()))?;
+            archive.append_file(Path::new(&volume).join(file), &mut input)?;
         }
-        archive.finish()?;
     }
-    temporary.as_file().sync_all()?;
-    let identity = fingerprint_snapshot(temporary.path())?;
-    temporary
-        .persist_noclobber(output)
-        .context("publish snapshot archive")?;
-    #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
-    Ok(identity)
+    archive.finish()?;
+    Ok(())
 }
 
 #[cfg(test)]

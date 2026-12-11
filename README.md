@@ -26,6 +26,16 @@ cassandra-stream backup --keyspace "$KEYSPACE" --table "$TABLE" --tag "$TAG" \
 
 The CLI runs the installed `nodetool` and reads the node's snapshot files. Pass `--nodetool` to choose its executable path. If the node snapshot already exists, pass `--existing-snapshot` to use that tag. If packaging is interrupted, keep the tagged snapshot and rerun with that option. The CLI publishes the archive only after writing and syncing it. Existing output is preserved.
 
+The default `--mode archive` creates a reusable TAR. To stream directly from retained SSTables with bounded WAL spools and no source TAR, use relay mode:
+
+```sh
+cassandra-stream backup --mode relay --keyspace "$KEYSPACE" --table "$TABLE" \
+  --tag "$TAG" --data-dir /var/lib/cassandra/data --output ./restore.tar \
+  --state-dir ./relay-state --destination-state-dir ./restore-state
+```
+
+After interruption, rerun with `--existing-snapshot` and the same tag, data roots, output, spool paths, and chunk size. Keep the retained SSTables and the private partial destination in place. Restart scans the deterministic stream to validate identity and reopen at the WAL recovery offset. Plan for a complete TAR at the destination, in addition to the bounded spools. Rust callers can use `snapshot::SnapshotArchive` as a replayable source with the shared relay's push or pull destination API.
+
 The archive contains `snapshot.json` and a `volumes/INDEX/KEYSPACE/TABLE` subtree for each data directory containing the tagged snapshot. It preserves the Cassandra schema, manifest, and SSTable components for each volume. The final archive can be verified or sent through the bounded, WAL-backed transfer:
 
 ```sh
