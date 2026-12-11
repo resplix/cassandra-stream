@@ -41,7 +41,6 @@ pub fn transfer_snapshot(
     destination_state_dir: &Path,
     config: RelayConfig,
 ) -> Result<BackupIdentity> {
-    // Reject aliases even if a caller is reusing a destination from a different job.
     let output_name = output.file_name().context("output requires a filename")?;
     let parent = output
         .parent()
@@ -53,6 +52,20 @@ pub fn transfer_snapshot(
     let source = source.canonicalize().context("resolve snapshot archive")?;
     ensure!(source.is_file(), "snapshot archive must be a regular file");
     ensure!(source != output, "snapshot source and output must differ");
+    match output.symlink_metadata() {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file(),
+                "restore destination must be a regular file"
+            );
+            ensure!(
+                !same_file::is_same_file(&source, &output)?,
+                "source and output share a file"
+            );
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect restore destination"),
+    }
     let mut sink = RestoreFile::open(&output)?;
     Ok(relay_backup(
         &source,
@@ -68,6 +81,26 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn rejects_hard_link_to_source() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source.tar");
+        let output = root.path().join("restore.tar");
+        fs::write(&source, b"immutable snapshot")?;
+        fs::hard_link(&source, &output)?;
+        let error = transfer_snapshot(
+            &source,
+            &output,
+            &root.path().join("relay"),
+            &root.path().join("destination"),
+            RelayConfig::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("source and output share a file"));
+        assert_eq!(fs::read(source)?, b"immutable snapshot");
+        Ok(())
+    }
 
     #[test]
     fn transfer_and_verify_are_repeatable_and_detect_corruption() -> Result<()> {
