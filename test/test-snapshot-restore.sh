@@ -34,14 +34,18 @@ schema="CREATE KEYSPACE stream_fixture WITH replication = {'class':'SimpleStrate
 CREATE TABLE stream_fixture.items (id int PRIMARY KEY, payload text) WITH compression = {'enabled':'false'};"
 cql "$source" "$schema"
 
-python3 - <<'PY' | docker exec -i "$source" cqlsh 127.0.0.1 --no-color -f /dev/stdin
+python3 - "$work/expected.tsv" > "$work/seed.cql" <<'PY'
 import hashlib
+import sys
 
-for row in range(256):
-    payload = hashlib.shake_256(str(row).encode()).hexdigest(256)
-    print(f"INSERT INTO stream_fixture.items (id, payload) VALUES ({row}, '{payload}');")
-print("INSERT INTO stream_fixture.items (id, payload) VALUES (0, 'snapshot-value');")
+with open(sys.argv[1], "w") as expected:
+    for row in range(256):
+        payload = "snapshot-value" if row == 0 else hashlib.shake_256(str(row).encode()).hexdigest(256)
+        print(f"INSERT INTO stream_fixture.items (id, payload) VALUES ({row}, '{payload}');")
+        print(f"{row}\t{payload}", file=expected)
 PY
+docker cp "$work/seed.cql" "$source:/tmp/stream-seed.cql"
+docker exec "$source" cqlsh 127.0.0.1 --no-color -f /tmp/stream-seed.cql
 docker exec "$source" nodetool snapshot -t stream-test -cf items stream_fixture
 snapshot="$(docker exec "$source" find /var/lib/cassandra/data/stream_fixture -name stream-test -type d)"
 test -n "$snapshot"
@@ -73,6 +77,10 @@ docker exec "$target" mkdir -p /tmp/stream-restore
 docker cp - "$target:/tmp/stream-restore" < "$work/restored.tar"
 docker exec -u root "$target" chown -R cassandra:cassandra /tmp/stream-restore
 docker exec "$target" nodetool import stream_fixture items /tmp/stream-restore
-cql "$target" 'SELECT count(*) FROM stream_fixture.items;' | awk '$1 == 256 { found=1 } END { exit !found }'
-cql "$target" 'SELECT payload FROM stream_fixture.items WHERE id=0;' | awk '$1 == "snapshot-value" { found=1 } END { exit !found }'
+cql "$target" 'SELECT id,payload FROM stream_fixture.items;' |
+  awk -F '|' '$1 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/ {
+    gsub(/[[:space:]]/, "", $2)
+    printf "%d\t%s\n", $1, $2
+  }' | sort -n > "$work/actual.tsv"
+cmp "$work/expected.tsv" "$work/actual.tsv"
 echo 'Verified Cassandra 5.0 snapshot recovery after process termination and restored 256 rows.'
