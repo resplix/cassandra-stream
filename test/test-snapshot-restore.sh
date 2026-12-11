@@ -48,10 +48,25 @@ with open(sys.argv[1], "w") as expected:
 PY
 docker cp "$work/seed.cql" "$source:/tmp/stream-seed.cql"
 docker exec "$source" cqlsh 127.0.0.1 --no-color -f /tmp/stream-seed.cql
-docker exec "$source" nodetool snapshot -t stream-test -cf items stream_fixture
-snapshot="$(docker exec "$source" find /var/lib/cassandra/data/stream_fixture -name stream-test -type d)"
-test -n "$snapshot"
-docker cp "$source:$snapshot/." - > "$work/snapshot.tar"
+# The backup CLI invokes the real Cassandra administration command. The
+# wrapper exposes the container's node-local snapshot to the host process.
+export FIXTURE_CONTAINER="$source" FIXTURE_DATA="$work/node-data"
+mkdir -p "$FIXTURE_DATA"
+cat > "$work/nodetool" <<'NODETOOL'
+#!/usr/bin/env bash
+set -euo pipefail
+docker exec "$FIXTURE_CONTAINER" nodetool "$@"
+table_dir="$(docker exec "$FIXTURE_CONTAINER" find /var/lib/cassandra/data/stream_fixture -maxdepth 1 -type d -name 'items-*')"
+snapshot="$FIXTURE_DATA/stream_fixture/${table_dir##*/}/snapshots/stream-test"
+mkdir -p "$snapshot"
+docker cp "$FIXTURE_CONTAINER:$table_dir/snapshots/stream-test/." "$snapshot"
+NODETOOL
+chmod +x "$work/nodetool"
+backup=(backup --keyspace stream_fixture --table items --tag stream-test
+  --data-dir "$FIXTURE_DATA" --nodetool "$work/nodetool")
+"$bin" "${backup[@]}" --output "$work/snapshot.tar"
+"$bin" "${backup[@]}" --existing-snapshot --output "$work/repacked.tar"
+cmp "$work/snapshot.tar" "$work/repacked.tar"
 cql "$source" "UPDATE stream_fixture.items SET payload='post-snapshot' WHERE id=0;"
 
 identity="$("$bin" verify-snapshot --source "$work/snapshot.tar")"
