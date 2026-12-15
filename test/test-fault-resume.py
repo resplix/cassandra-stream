@@ -79,7 +79,9 @@ def main() -> int:
         send_proxy(proxy, "down")
         send_proxy(proxy, "delay 0")
         send_proxy(proxy, "up")
-        send_proxy(proxy, "quit")
+        proxy.stdin.write("quit\n")
+        proxy.stdin.flush()
+        proxy.wait(timeout=5)
 
         # 3. Exercise mid-transfer SIGKILL + bounded spool resumption + BLAKE3 verification.
         src = os.path.join(workdir, "sstable-snapshot.tar")
