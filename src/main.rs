@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use cassandra_stream::{
     BackupIdentity, RelayConfig, dataset, fingerprint_snapshot,
+    seeder::{DatasetProfile, parse_byte_size, render_seed_cql_for_bytes},
     snapshot::{SnapshotSpec, archive_snapshot, discover_snapshot, relay_snapshot, take_snapshot},
     transfer_snapshot, verify_snapshot,
 };
@@ -108,7 +109,7 @@ enum Command {
         #[arg(long, requires = "bytes")]
         blake3: Option<String>,
     },
-    /// Emit deterministic CQL DDL and chaotic ledger rows for Cassandra testing (no external downloads).
+    /// Emit deterministic CQL DDL and chaotic ledger rows (`--size` targets bytes via UNLOGGED BATCH).
     Seed {
         #[arg(long, default_value = "stream_fixture")]
         keyspace: String,
@@ -118,6 +119,13 @@ enum Command {
         seed: u64,
         #[arg(long, default_value_t = 256)]
         rows: usize,
+        #[arg(
+            long,
+            help = "Target dataset size (e.g. 4MB, 64MiB, 1GB); overrides --rows with UNLOGGED BATCH CQL"
+        )]
+        size: Option<String>,
+        #[arg(long, default_value = "ledger", help = "Shape profile: ledger|wide|skewed")]
+        profile: String,
         #[arg(long)]
         cdc: bool,
     },
@@ -246,12 +254,29 @@ fn main() -> Result<()> {
             table,
             seed,
             rows,
+            size,
+            profile,
             cdc,
         } => {
-            print!(
-                "{}",
-                dataset::render_seed_cql(&keyspace, &table, seed, rows, cdc)
-            );
+            if let Some(raw_size) = size {
+                let target_bytes = parse_byte_size(&raw_size)?;
+                let prof: DatasetProfile = profile.parse()?;
+                let (cql, generated_rows, approx_bytes) = render_seed_cql_for_bytes(
+                    &keyspace,
+                    &table,
+                    seed,
+                    target_bytes,
+                    cdc,
+                    prof,
+                );
+                print!("{cql}");
+                eprintln!("seeded_rows={generated_rows} approx_bytes={approx_bytes}");
+            } else {
+                print!(
+                    "{}",
+                    dataset::render_seed_cql(&keyspace, &table, seed, rows, cdc)
+                );
+            }
             return Ok(());
         }
         Command::ChaosCdc {

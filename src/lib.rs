@@ -2,6 +2,7 @@
 
 pub mod dataset;
 pub mod partition;
+pub mod seeder;
 pub mod snapshot;
 
 use std::{fs::File, io, path::Path};
