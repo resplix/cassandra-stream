@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result};
 use cassandra_stream::{
-    BackupIdentity, RelayConfig, fingerprint_snapshot,
+    BackupIdentity, RelayConfig, dataset, fingerprint_snapshot,
     snapshot::{SnapshotSpec, archive_snapshot, discover_snapshot, relay_snapshot, take_snapshot},
     transfer_snapshot, verify_snapshot,
 };
@@ -23,7 +27,7 @@ enum BackupMode {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Take a node-local table snapshot and publish it as a TAR archive.
+    /// Take a node-local table snapshot and publish it in archive or bounded relay mode.
     Backup {
         #[arg(long)]
         keyspace: String,
@@ -41,42 +45,62 @@ enum Command {
         #[arg(long, value_enum, default_value = "archive")]
         mode: BackupMode,
         #[arg(
-            long,
+            long = "spool-dir",
+            alias = "state-dir",
             required_if_eq("mode", "relay"),
             requires = "destination_state_dir"
         )]
         state_dir: Option<PathBuf>,
-        #[arg(long, required_if_eq("mode", "relay"), requires = "state_dir")]
+        #[arg(
+            long = "dest-spool-dir",
+            alias = "destination-state-dir",
+            required_if_eq("mode", "relay"),
+            requires = "state_dir"
+        )]
         destination_state_dir: Option<PathBuf>,
         #[arg(long)]
         chunk_bytes: Option<u32>,
-        #[arg(long)]
+        #[arg(long = "spool-max-bytes", alias = "relay-max-bytes")]
         relay_max_bytes: Option<u64>,
-        #[arg(long)]
+        #[arg(long = "dest-spool-max-bytes", alias = "destination-max-bytes")]
         destination_max_bytes: Option<u64>,
+        #[arg(long = "min-free-bytes", alias = "minimum-free-bytes")]
+        minimum_free_bytes: Option<u64>,
         /// Archive a retained snapshot with this tag.
         #[arg(long)]
         existing_snapshot: bool,
     },
-    /// Transfer an immutable snapshot archive into a verified restore file.
-    SnapshotTransfer {
+    /// Transfer an immutable snapshot archive in archive or bounded relay mode.
+    /// Use `--output -` in relay mode to stream verified bytes from `RestoreReader` (`io::Read`) to stdout.
+    #[command(alias = "snapshot-transfer")]
+    Transfer {
         #[arg(long)]
         source: PathBuf,
+        /// Destination file (`-` in relay mode streams via `RestoreReader` to stdout).
         #[arg(long)]
         output: PathBuf,
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        destination_state_dir: PathBuf,
+        #[arg(long, value_enum, default_value = "relay")]
+        mode: BackupMode,
+        #[arg(long = "spool-dir", alias = "state-dir", required_if_eq("mode", "relay"))]
+        state_dir: Option<PathBuf>,
+        #[arg(
+            long = "dest-spool-dir",
+            alias = "destination-state-dir",
+            required_if_eq("mode", "relay")
+        )]
+        destination_state_dir: Option<PathBuf>,
         #[arg(long)]
         chunk_bytes: Option<u32>,
-        #[arg(long)]
+        #[arg(long = "spool-max-bytes", alias = "relay-max-bytes")]
         relay_max_bytes: Option<u64>,
-        #[arg(long)]
+        #[arg(long = "dest-spool-max-bytes", alias = "destination-max-bytes")]
         destination_max_bytes: Option<u64>,
+        #[arg(long = "min-free-bytes", alias = "minimum-free-bytes")]
+        minimum_free_bytes: Option<u64>,
     },
     /// Print or verify the length and BLAKE3 identity of a snapshot archive.
-    VerifySnapshot {
+    #[command(alias = "verify-snapshot")]
+    Verify {
         #[arg(long)]
         source: PathBuf,
         #[arg(long, requires = "blake3")]
@@ -84,9 +108,36 @@ enum Command {
         #[arg(long, requires = "bytes")]
         blake3: Option<String>,
     },
+    /// Emit deterministic CQL DDL and chaotic ledger rows for Cassandra testing (no external downloads).
+    Seed {
+        #[arg(long, default_value = "stream_fixture")]
+        keyspace: String,
+        #[arg(long, default_value = "resplix_orders")]
+        table: String,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 256)]
+        rows: usize,
+        #[arg(long)]
+        cdc: bool,
+    },
+    /// Emit deterministic INSERT/UPDATE/DELETE CQL statements to drive CommitLog CDC tests.
+    ChaosCdc {
+        #[arg(long, default_value = "stream_fixture")]
+        keyspace: String,
+        #[arg(long, default_value = "resplix_orders")]
+        table: String,
+        #[arg(long, default_value_t = 256)]
+        base_rows: usize,
+        #[arg(long, default_value_t = 7)]
+        seed: u64,
+        #[arg(long, default_value_t = 60)]
+        rounds: usize,
+    },
 }
 
 fn main() -> Result<()> {
+    let mut streamed_to_stdout = false;
     let identity = match Cli::parse().command {
         Command::Backup {
             keyspace,
@@ -101,6 +152,7 @@ fn main() -> Result<()> {
             chunk_bytes,
             relay_max_bytes,
             destination_max_bytes,
+            minimum_free_bytes,
             existing_snapshot,
         } => {
             let spec = SnapshotSpec::new(keyspace, table, tag)?;
@@ -113,28 +165,64 @@ fn main() -> Result<()> {
                 BackupMode::Relay => relay_snapshot(
                     &snapshot,
                     &output,
-                    &state_dir.context("relay needs --state-dir")?,
-                    &destination_state_dir.context("relay needs --destination-state-dir")?,
-                    relay_config(chunk_bytes, relay_max_bytes, destination_max_bytes),
+                    &state_dir.context("relay needs --spool-dir")?,
+                    &destination_state_dir.context("relay needs --dest-spool-dir")?,
+                    relay_config(
+                        chunk_bytes,
+                        relay_max_bytes,
+                        destination_max_bytes,
+                        minimum_free_bytes,
+                    ),
                 )?,
             }
         }
-        Command::SnapshotTransfer {
+        Command::Transfer {
             source,
             output,
+            mode,
             state_dir,
             destination_state_dir,
             chunk_bytes,
             relay_max_bytes,
             destination_max_bytes,
-        } => transfer_snapshot(
-            &source,
-            &output,
-            &state_dir,
-            &destination_state_dir,
-            relay_config(chunk_bytes, relay_max_bytes, destination_max_bytes),
-        )?,
-        Command::VerifySnapshot {
+            minimum_free_bytes,
+        } => match mode {
+            BackupMode::Archive => {
+                let mut input = File::open(&source).context("open source archive")?;
+                anyhow::ensure!(
+                    input.metadata()?.is_file(),
+                    "source archive must be a regular file"
+                );
+                let mut out = File::create_new(&output).context("create archive output")?;
+                io::copy(&mut input, &mut out)?;
+                out.sync_all()?;
+                fingerprint_snapshot(&output)?
+            }
+            BackupMode::Relay => {
+                let state_dir = state_dir.context("relay needs --spool-dir")?;
+                let destination_state_dir =
+                    destination_state_dir.context("relay needs --dest-spool-dir")?;
+                let config = relay_config(
+                    chunk_bytes,
+                    relay_max_bytes,
+                    destination_max_bytes,
+                    minimum_free_bytes,
+                );
+                if output.as_os_str() == "-" {
+                    streamed_to_stdout = true;
+                    stream_to_stdout(&source, &state_dir, &destination_state_dir, config)?
+                } else {
+                    transfer_snapshot(
+                        &source,
+                        &output,
+                        &state_dir,
+                        &destination_state_dir,
+                        config,
+                    )?
+                }
+            }
+        },
+        Command::Verify {
             source,
             bytes,
             blake3,
@@ -153,11 +241,39 @@ fn main() -> Result<()> {
                 fingerprint_snapshot(&source)?
             }
         }
+        Command::Seed {
+            keyspace,
+            table,
+            seed,
+            rows,
+            cdc,
+        } => {
+            print!(
+                "{}",
+                dataset::render_seed_cql(&keyspace, &table, seed, rows, cdc)
+            );
+            return Ok(());
+        }
+        Command::ChaosCdc {
+            keyspace,
+            table,
+            base_rows,
+            seed,
+            rounds,
+        } => {
+            print!(
+                "{}",
+                dataset::render_cdc_mutations_cql(&keyspace, &table, base_rows, seed, rounds)
+            );
+            return Ok(());
+        }
     };
-    println!(
-        "{}",
-        serde_json::json!({"bytes": identity.bytes, "blake3": hex::encode(identity.blake3)})
-    );
+    if !streamed_to_stdout {
+        println!(
+            "{}",
+            serde_json::json!({"bytes": identity.bytes, "blake3": hex::encode(identity.blake3)})
+        );
+    }
     Ok(())
 }
 
@@ -165,12 +281,53 @@ fn relay_config(
     chunk_bytes: Option<u32>,
     relay_max_bytes: Option<u64>,
     destination_max_bytes: Option<u64>,
+    minimum_free_bytes: Option<u64>,
 ) -> RelayConfig {
     let defaults = RelayConfig::default();
     RelayConfig {
         chunk_bytes: chunk_bytes.unwrap_or(defaults.chunk_bytes),
         relay_bytes: relay_max_bytes.unwrap_or(defaults.relay_bytes),
         destination_bytes: destination_max_bytes.unwrap_or(defaults.destination_bytes),
-        ..defaults
+        minimum_free_bytes: minimum_free_bytes.unwrap_or(defaults.minimum_free_bytes),
     }
+}
+
+fn stream_to_stdout(
+    source: &std::path::Path,
+    relay_dir: &std::path::Path,
+    destination_dir: &std::path::Path,
+    config: RelayConfig,
+) -> Result<BackupIdentity> {
+    Ok(resplix_backup_relay::relay_with_reader(
+        &resplix_backup_relay::BackupFile(source),
+        relay_dir,
+        destination_dir,
+        config,
+        b"stdout-stream",
+        |reader| {
+            if reader.durable_offset() != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "stdout relay cannot resume from a nonzero checkpoint; pass a file path to --output",
+                ));
+            }
+            reader.confirm_resume()?;
+            let mut stdout = io::stdout().lock();
+            let mut hasher = blake3::Hasher::new();
+            let mut total = 0u64;
+            while let Some(chunk) = reader.next_chunk()? {
+                let mut buf = vec![0u8; chunk.bytes];
+                reader.read_exact(&mut buf)?;
+                stdout.write_all(&buf)?;
+                stdout.flush()?;
+                hasher.update(&buf);
+                total += buf.len() as u64;
+                reader.acknowledge()?;
+            }
+            reader.verify(BackupIdentity {
+                bytes: total,
+                blake3: *hasher.finalize().as_bytes(),
+            })
+        },
+    )?)
 }

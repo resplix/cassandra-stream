@@ -1,5 +1,6 @@
 //! Cassandra Murmur3 token planning, node-local snapshots, and resumable backup transfer.
 
+pub mod dataset;
 pub mod partition;
 pub mod snapshot;
 

@@ -203,10 +203,10 @@ impl LocalSnapshot {
     fn inventory(&self) -> Result<Vec<Vec<PathBuf>>> {
         let mut expected_data = BTreeSet::new();
         let mut actual_data = BTreeSet::new();
-        let mut found_manifest = false;
-        let mut found_schema = false;
         let mut volumes = Vec::new();
         for directory in &self.directories {
+            let mut volume_manifest = false;
+            let mut volume_schema = false;
             let mut files = Vec::new();
             collect_files(directory, Path::new(""), &mut files)?;
             files.sort();
@@ -226,9 +226,9 @@ impl LocalSnapshot {
                         );
                         expected_data.insert(file);
                     }
-                    found_manifest = true;
+                    volume_manifest = true;
                 } else if relative == Path::new("schema.cql") {
-                    found_schema = true;
+                    volume_schema = true;
                 }
                 if let Some(stem) = relative
                     .file_name()
@@ -266,12 +266,13 @@ impl LocalSnapshot {
                     }
                 }
             }
+            ensure!(
+                volume_manifest && volume_schema,
+                "snapshot directory {} is missing Cassandra manifest.json or schema.cql",
+                directory.display()
+            );
             volumes.push(files);
         }
-        ensure!(
-            found_manifest && found_schema,
-            "snapshot is missing Cassandra manifest.json or schema.cql"
-        );
         ensure!(
             expected_data == actual_data,
             "SSTable data files do not match the Cassandra snapshot manifest"

@@ -144,6 +144,9 @@ pub fn relay_snapshot(
             ensure!(metadata.is_file(), "archive output must be a regular file");
             let identity = source.identity()?;
             crate::verify_snapshot(&output, identity).context("existing archive output differs")?;
+            if partial.exists() {
+                fs::remove_file(&partial)?;
+            }
             #[cfg(unix)]
             File::open(&parent)?.sync_all()?;
             return Ok(identity);
