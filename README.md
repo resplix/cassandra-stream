@@ -45,6 +45,12 @@ cassandra-stream backup --mode relay --keyspace "$KEYSPACE" --table "$TABLE" \
 
 After interruption, rerun with `--existing-snapshot` and the same tag, data roots, output, spool paths, and chunk size. Keep the retained SSTables and the private partial destination in place. Restart scans the deterministic stream to validate identity and reopen at the WAL recovery offset. Plan for a complete TAR at the destination, in addition to the bounded spools. Rust callers can use `snapshot::SnapshotArchive` as a replayable source with the shared relay's push or pull destination API (`RestoreReader`).
 
+#### Spool directory roles
+
+`--spool-dir` (legacy alias `--state-dir`) is the **relay WAL spool**: it records chunks read from the retained SSTables or immutable archive and awaits destination handoff. `--dest-spool-dir` (legacy alias `--destination-state-dir`) is the **destination WAL spool**: it records handed-off chunks while they are durably written into the private restore TAR, and its `RESTORE` checkpoint records the confirmed byte offset. Each directory has its own `chunks/` WAL and job binding state. A full destination spool backpressures the relay; when the relay spool fills too, source reads pause.
+
+The `--output` TAR (or its `.cassandra-stream.partial` file during relay mode) is separate from both bounded spools and needs capacity for the complete snapshot. Keep the tagged snapshot or immutable source, spool paths, output path, and chunk size unchanged when resuming. The relay validates the final byte count and BLAKE3 digest. Cassandra then imports the extracted SSTables with `nodetool import`; the reader is not currently wired directly into a live Cassandra import API. `make test-fault` checks relay interruption and byte parity, while `make e2e` also restores the archive into a disposable Cassandra instance and compares rows.
+
 The archive contains `snapshot.json` and a `volumes/INDEX/KEYSPACE/TABLE` subtree for each data directory containing the tagged snapshot. It preserves the Cassandra schema, manifest, and SSTable components for each volume. The final archive can be verified or sent through the bounded, WAL-backed transfer (or streamed to stdout via `--output -` from a fresh checkpoint):
 
 ```sh
