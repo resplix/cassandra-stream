@@ -13,6 +13,8 @@ use cassandra_stream::{
 };
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod restore;
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -90,6 +92,25 @@ enum Command {
             required_if_eq("mode", "relay")
         )]
         destination_state_dir: Option<PathBuf>,
+        #[arg(long)]
+        chunk_bytes: Option<u32>,
+        #[arg(long = "spool-max-bytes", alias = "relay-max-bytes")]
+        relay_max_bytes: Option<u64>,
+        #[arg(long = "dest-spool-max-bytes", alias = "destination-max-bytes")]
+        destination_max_bytes: Option<u64>,
+        #[arg(long = "min-free-bytes", alias = "minimum-free-bytes")]
+        minimum_free_bytes: Option<u64>,
+    },
+    /// Restore a physical snapshot through bounded WAL spools into a new private directory.
+    Restore {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        target_dir: PathBuf,
+        #[arg(long = "spool-dir", alias = "state-dir")]
+        state_dir: PathBuf,
+        #[arg(long = "dest-spool-dir", alias = "destination-state-dir")]
+        destination_state_dir: PathBuf,
         #[arg(long)]
         chunk_bytes: Option<u32>,
         #[arg(long = "spool-max-bytes", alias = "relay-max-bytes")]
@@ -230,6 +251,27 @@ fn main() -> Result<()> {
                 }
             }
         },
+        Command::Restore {
+            source,
+            target_dir,
+            state_dir,
+            destination_state_dir,
+            chunk_bytes,
+            relay_max_bytes,
+            destination_max_bytes,
+            minimum_free_bytes,
+        } => restore::restore_archive(
+            &source,
+            &target_dir,
+            &state_dir,
+            &destination_state_dir,
+            relay_config(
+                chunk_bytes,
+                relay_max_bytes,
+                destination_max_bytes,
+                minimum_free_bytes,
+            ),
+        )?,
         Command::Verify {
             source,
             bytes,
