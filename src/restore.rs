@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use resplix_backup_relay::{BackupFile, BackupIdentity, Config, RestoreFile, relay_backup};
+use resplix_backup_relay::{BackupIdentity, Config, RestoreFile, relay_backup};
 
 /// Relay an immutable snapshot archive into a verified, private staging tree.
 /// Cassandra imports the resulting SSTables with its native import operation.
@@ -31,7 +31,7 @@ pub fn restore_archive(
 
     let mut sink = RestoreFile::open(&archive_path)?;
     let identity = relay_backup(
-        &BackupFile(source),
+        source,
         relay_dir,
         destination_dir,
         config,
