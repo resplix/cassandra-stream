@@ -67,6 +67,25 @@ Use the length and digest printed for the source archive. To resume a transfer, 
 
 Precreate a matching table on a compatible Cassandra 5.0 target. Extract the verified archive and give the Cassandra process permission to read and move the files in the volume subtrees. Run `nodetool import "$KEYSPACE" "$TABLE" "$ABSOLUTE_VOLUME_TABLE_DIR"` for each subtree containing SSTables, then verify the recovered rows. [Cassandra snapshot and restore documentation](https://cassandra.apache.org/doc/stable/cassandra/managing/operating/backups.html).
 
+`restore` performs the resumable, WAL-backed transfer and extraction into a new
+private directory. After it succeeds, import each table's SSTables using the
+matching volume path under `volumes/`:
+
+```sh
+cassandra-stream restore --source ./snapshot.tar \
+  --target-dir /restore/cassandra-snapshot \
+  --spool-dir /restore/state/relay \
+  --dest-spool-dir /restore/state/destination
+
+nodetool import "$KEYSPACE" "$TABLE" \
+  /restore/cassandra-snapshot/volumes/0/"$KEYSPACE"/"$TABLE"
+```
+
+The tool verifies the archive and required Cassandra snapshot layout. The
+target cluster must have the matching schema and version. Keep the archive and
+spool paths stable when resuming; the extracted snapshot needs its own disk
+space apart from the bounded spools.
+
 `make e2e` requires Linux, Docker, and Python 3. It invokes the backup CLI against Cassandra 5.0, terminates and resumes the artifact transfer, imports the recovered SSTables on a separate instance, and compares every restored row.
 
 ## Overview
