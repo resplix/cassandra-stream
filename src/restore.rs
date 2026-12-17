@@ -17,10 +17,11 @@ pub fn restore_archive(
     config: Config,
 ) -> Result<BackupIdentity> {
     ensure!(source.is_file(), "source archive must be a regular file");
-    ensure!(
-        fs::symlink_metadata(target_dir).is_err(),
-        "restore target already exists"
-    );
+    match fs::symlink_metadata(target_dir) {
+        Ok(_) => anyhow::bail!("restore target already exists"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let parent = target_dir.parent().unwrap_or(Path::new("."));
     ensure!(parent.is_dir(), "restore target parent must exist");
     let name = target_dir
