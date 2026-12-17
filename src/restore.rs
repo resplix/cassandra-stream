@@ -71,3 +71,47 @@ fn sync_tree(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn relay_restores_snapshot_layout_and_verifies_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("snapshot.tar");
+        let mut builder = tar::Builder::new(File::create(&source).unwrap());
+        for (name, payload) in [
+            ("snapshot.json", b"{}".as_slice()),
+            ("volumes/0/keyspace/table/Data.db", b"sstable".as_slice()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            builder.append_data(&mut header, name, Cursor::new(payload)).unwrap();
+        }
+        builder.finish().unwrap();
+
+        let target = root.path().join("restored-snapshot");
+        let config = Config {
+            chunk_bytes: 1024,
+            relay_bytes: 8192,
+            destination_bytes: 8192,
+            minimum_free_bytes: 0,
+        };
+        let result = restore_archive(
+            &source,
+            &target,
+            &root.path().join("relay"),
+            &root.path().join("destination"),
+            config,
+        )
+        .unwrap();
+
+        assert!(result.bytes > 9);
+        assert_eq!(fs::read(target.join("volumes/0/keyspace/table/Data.db")).unwrap(), b"sstable");
+    }
+}
